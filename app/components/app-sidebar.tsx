@@ -42,6 +42,7 @@ const studentLinks = [
 const instructorLinks = [
   { label: "Dashboard", href: "/dashboard/instructor", icon: LayoutDashboard },
   { label: "Team Management", href: "/team-management/instructor", icon: Users },
+  { label: "Adviser Approvals", href: "/dashboard/instructor/adviser-approvals", icon: UserCheck },
   { label: "IMRaD Review", href: "/dashboard/instructor/verification", icon: CheckCircle2 },
   { label: "Admin logs", href: "/dashboard/instructor/admin-logs", icon: FileText },
   { label: "Archive", href: "/components/Archive", icon: Archive },
@@ -59,13 +60,19 @@ const adminLinks = [
   { label: "Dashboard", href: "/dashboard/admin", icon: LayoutDashboard },
   { label: "User Management", href: "/dashboard/admin/Users", icon: Users },
   { label: "Approvals", href: "/dashboard/admin/approvals", icon: UserCheck },
-  { label: "Archive Management", href: "/dashboard/admin/archive", icon: Archive },
-  { label: "IMRaD Final Verification", href: "/dashboard/admin/imrad-processing", icon: FileText },
-  // { label: "Archive", href: "/components/Archive", icon: Archive },
+  // { label: "Archive Management", href: "/dashboard/admin/archive", icon: Archive },
+  // { label: "IMRaD Final Verification", href: "/dashboard/admin/imrad-processing", icon: FileText },
+  { label: "Archive", href: "/components/Archive", icon: Archive },
   { label: "Reports", href: "/dashboard/admin/reports", icon: FileText },
   { label: "System Settings", href: "/dashboard/admin/system-settings", icon: ScrollText },
   { label: "Audit Logs", href: "/dashboard/admin/audit-logs", icon: ScrollText },
 ];
+
+const ResearchCoordinatorLinks = [
+  { label: "Dashboard", href: "/dashboard/research-coordinator", icon: LayoutDashboard },
+  { label: "Archive Management", href: "/dashboard/research-coordinator/archive-management", icon: Archive },
+  { label: "Imrad Final Verification", href: "/dashboard/research-coordinator/imrad-final-verification", icon: Archive },
+]
 
 type LinkItem = {
   label: string;
@@ -84,9 +91,10 @@ function AppSidebarContent() {
     api.imrad.sidebarReviewCounts,
     me?.role === "instructor" || me?.role === "admin" ? {} : "skip"
   );
+  // Admin: pending instructors and coordinators. Instructor: pending advisers.
   const pendingApprovals = useQuery(
-    api.admin.pendingApprovalsCount,
-    me?.role === "admin" ? {} : "skip"
+    api.users.pendingApprovalsCount,
+    me?.role === "admin" || me?.role === "instructor" ? {} : "skip"
   );
   const { signOut } = useClerk();
   const router = useRouter();
@@ -116,6 +124,8 @@ function AppSidebarContent() {
       ? instructorLinks
       : me?.role === "adviser"
       ? adviserLinks
+      : me?.role === "coordinator"
+      ? ResearchCoordinatorLinks
       : me?.role === "admin"
       ? adminLinks
       : [];
@@ -204,44 +214,48 @@ function AppSidebarContent() {
                     </SidebarGroup>
                   ) : (
                     (() => {
-  const reviewCount =
-    me?.role === "instructor" && link.href === "/dashboard/instructor/verification"
-      ? reviewCounts?.instructorReviewCount ?? 0
-      : me?.role === "admin" && link.href === "/dashboard/admin/imrad-processing"
-        ? reviewCounts?.adminVerificationCount ?? 0
-        : me?.role === "admin" && link.href === "/dashboard/admin/approvals"
-          ? pendingApprovals ?? 0
-          : 0;
-  const badgeLabel =
-    link.href === "/dashboard/instructor/verification"
-      ? "teams waiting for IMRaD review"
-      : link.href === "/dashboard/admin/approvals"
-        ? "pending approvals"
-        : "teams ready for final verification";
+                      const reviewCount =
+                        me?.role === "instructor" && link.href === "/dashboard/instructor/verification"
+                          ? reviewCounts?.instructorReviewCount ?? 0
+                          : me?.role === "instructor" && link.href === "/dashboard/instructor/adviser-approvals"
+                            ? pendingApprovals ?? 0
+                            : me?.role === "admin" && link.href === "/dashboard/admin/imrad-processing"
+                              ? reviewCounts?.adminVerificationCount ?? 0
+                              : me?.role === "admin" && link.href === "/dashboard/admin/approvals"
+                                ? pendingApprovals ?? 0
+                                : 0;
+                      const badgeLabel =
+                        link.href === "/dashboard/instructor/verification"
+                          ? "teams waiting for IMRaD review"
+                          : link.href === "/dashboard/instructor/adviser-approvals"
+                            ? "advisers waiting for approval"
+                            : link.href === "/dashboard/admin/approvals"
+                              ? "accounts waiting for approval"
+                              : "teams ready for final verification";
 
-  return (
-    <SidebarMenuItem key={link.href}>
-      <SidebarMenuButton
-        className={`group/nav h-11 rounded-xl text-[15px] ${ACTIVE}`}
-        asChild
-        isActive={isLinkActive(link.href!)}
-      >
-        <button onClick={() => router.push(link.href!)} title={link.label}>
-          <link.icon className="h-5 w-5 shrink-0" />
-          <span className="min-w-0 flex-1 truncate text-left">{link.label}</span>
-          {reviewCount > 0 && (
-            <span className="ml-auto inline-flex h-5 min-w-5 shrink-0 items-center justify-center rounded-full bg-red-500 px-1.5 text-[11px] font-semibold leading-none text-white group-data-[active=true]/nav:bg-white group-data-[active=true]/nav:text-blue-600">
-              <span aria-hidden>{reviewCount >= 100 ? "99+" : reviewCount}</span>
-              <span className="sr-only">
-                {reviewCount >= 100 ? "At least 100" : reviewCount} {badgeLabel}
-              </span>
-            </span>
-          )}
-        </button>
-      </SidebarMenuButton>
-    </SidebarMenuItem>
-  );
-})()
+                      return (
+                        <SidebarMenuItem key={link.href}>
+                          <SidebarMenuButton
+                            className={`group/nav h-11 rounded-xl text-[15px] ${ACTIVE}`}
+                            asChild
+                            isActive={isLinkActive(link.href!)}
+                          >
+                            <button onClick={() => router.push(link.href!)} title={link.label}>
+                              <link.icon className="h-5 w-5 shrink-0" />
+                              <span className="min-w-0 flex-1 truncate text-left">{link.label}</span>
+                              {reviewCount > 0 && (
+                                <span className="ml-auto inline-flex h-5 min-w-5 shrink-0 items-center justify-center rounded-full bg-red-500 px-1.5 text-[11px] font-semibold leading-none text-white group-data-[active=true]/nav:bg-white group-data-[active=true]/nav:text-blue-600">
+                                  <span aria-hidden>{reviewCount >= 100 ? "99+" : reviewCount}</span>
+                                  <span className="sr-only">
+                                    {reviewCount >= 100 ? "At least 100" : reviewCount} {badgeLabel}
+                                  </span>
+                                </span>
+                              )}
+                            </button>
+                          </SidebarMenuButton>
+                        </SidebarMenuItem>
+                      );
+                    })()
                   )
                 )
               )}

@@ -36,6 +36,38 @@ export async function requireAdmin(ctx: QueryCtx | MutationCtx) {
   return user;
 }
 
+export async function requireAdminOrCoordinator(
+  ctx: QueryCtx | MutationCtx
+) {
+  const user = await getCurrentUser(ctx);
+  if (!user) throwUserError("Not authenticated");
+  if (user.role === "admin") return user;
+  if (
+    user.role !== "coordinator" ||
+    user.status === "pending" ||
+    user.status === "rejected" ||
+    user.mustChangePassword === true
+  ) {
+    throwUserError("Approved coordinator access required");
+  }
+  return user;
+}
+
+async function requireAdminOrApprovedInstructor(ctx: MutationCtx) {
+  const user = await getCurrentUser(ctx);
+  if (!user) throwUserError("Not authenticated");
+  if (user.role === "admin") return user;
+  if (
+    user.role !== "instructor" ||
+    user.status === "pending" ||
+    user.status === "rejected" ||
+    user.mustChangePassword === true
+  ) {
+    throwUserError("Approved instructor access required");
+  }
+  return user;
+}
+
 // Call from any mutation to add an entry to the audit log
 export async function logAction(
   ctx: MutationCtx,
@@ -87,15 +119,22 @@ export const registerStudent = mutation({
   },
 });
 
-// INSTRUCTOR / ADVISER sign-up. Always starts as "pending" until an admin
-// approves. "admin" and "student" are rejected by the validator below.
+// Instructors and coordinators start as pending until an admin approves;
+// advisers await an instructor's verification.
 export const registerStaff = mutation({
   args: {
     name: v.string(),
     email: v.string(),
-    role: v.union(v.literal("instructor"), v.literal("adviser")),
+    role: v.union(
+      v.literal("instructor"),
+      v.literal("adviser"),
+      v.literal("coordinator")
+    ),
+    coordinatorOrganization: v.optional(v.string()),
+    coordinatorReason: v.optional(v.string()),
     privacyConsentVersion: v.literal(PRIVACY_NOTICE_VERSION),
   },
+  returns: v.id("users"),
   handler: async (ctx, args) => {
     const identity = await ctx.auth.getUserIdentity();
     if (!identity) throwUserError("Not signed in");
@@ -106,6 +145,31 @@ export const registerStaff = mutation({
       .unique();
     if (existing) return existing._id;
 
+    let coordinatorDetails: {
+      coordinatorOrganization?: string;
+      coordinatorReason?: string;
+    } = {};
+    if (args.role === "coordinator") {
+      const coordinatorOrganization = args.coordinatorOrganization?.trim();
+      const coordinatorReason = args.coordinatorReason?.trim();
+      if (!coordinatorOrganization || !coordinatorReason) {
+        throwUserError("Organization and request reason are required.");
+      }
+      if (coordinatorOrganization.length > 120 || coordinatorReason.length > 500) {
+        throwUserError(
+          "Organization must be 120 characters or less and the reason 500 characters or less."
+        );
+      }
+      coordinatorDetails = { coordinatorOrganization, coordinatorReason };
+    } else if (
+      args.coordinatorOrganization !== undefined ||
+      args.coordinatorReason !== undefined
+    ) {
+      throwUserError(
+        "Coordinator request details are only valid for coordinator accounts."
+      );
+    }
+
     const userId = await ctx.db.insert("users", {
       clerkId: identity.subject,
       name: args.name.trim(),
@@ -114,6 +178,7 @@ export const registerStaff = mutation({
       status: "pending",
       privacyConsentAt: Date.now(),
       privacyConsentVersion: args.privacyConsentVersion,
+      ...coordinatorDetails,
     });
 
     await logAction(
@@ -249,32 +314,150 @@ export const listAllUsers = query({
   },
 });
 
+export const listAdviserApprovals = query({
+  args: {},
+  returns: v.array(
+    v.object({
+      _id: v.id("users"),
+      _creationTime: v.number(),
+      name: v.string(),
+      email: v.string(),
+      role: v.literal("adviser"),
+      status: v.union(v.literal("pending"), v.literal("rejected")),
+    })
+  ),
+  handler: async (ctx) => {
+    const caller = await getApprovedUser(ctx);
+    if (!caller || caller.role !== "instructor") return [];
+
+    const pending = await ctx.db
+      .query("users")
+      .withIndex("by_role_status", (q) =>
+        q.eq("role", "adviser").eq("status", "pending")
+      )
+      .take(100);
+    const rejected = await ctx.db
+      .query("users")
+      .withIndex("by_role_status", (q) =>
+        q.eq("role", "adviser").eq("status", "rejected")
+      )
+      .take(100);
+
+    return [
+      ...pending.map(({ _id, _creationTime, name, email }) => ({
+        _id,
+        _creationTime,
+        name,
+        email,
+        role: "adviser" as const,
+        status: "pending" as const,
+      })),
+      ...rejected.map(({ _id, _creationTime, name, email }) => ({
+        _id,
+        _creationTime,
+        name,
+        email,
+        role: "adviser" as const,
+        status: "rejected" as const,
+      })),
+    ];
+  },
+});
+
+// Sidebar badge: admins see pending instructors, instructors see pending advisers.
+export const pendingApprovalsCount = query({
+  args: {},
+  returns: v.number(),
+  handler: async (ctx) => {
+    const caller = await getApprovedUser(ctx);
+    if (!caller) return 0;
+
+    if (caller.role === "admin") {
+      const [instructors, coordinators] = await Promise.all([
+        ctx.db
+          .query("users")
+          .withIndex("by_role_status", (q) =>
+            q.eq("role", "instructor").eq("status", "pending")
+          )
+          .take(100),
+        ctx.db
+          .query("users")
+          .withIndex("by_role_status", (q) =>
+            q.eq("role", "coordinator").eq("status", "pending")
+          )
+          .take(100),
+      ]);
+      return instructors.length + coordinators.length;
+    }
+
+    if (caller.role !== "instructor") return 0;
+    const pendingAdvisers = await ctx.db
+      .query("users")
+      .withIndex("by_role_status", (q) =>
+        q.eq("role", "adviser").eq("status", "pending")
+      )
+      .take(100);
+    return pendingAdvisers.length;
+  },
+});
+
 export const approveUser = mutation({
   args: { userId: v.id("users") },
+  returns: v.null(),
   handler: async (ctx, args) => {
-    const admin = await requireAdmin(ctx);
+    const approver = await requireAdminOrApprovedInstructor(ctx);
 
     const target = await ctx.db.get(args.userId);
     if (!target) throwUserError("User not found");
+    if (
+      approver.role === "admin" &&
+      target.role !== "instructor" &&
+      target.role !== "coordinator"
+    ) {
+      throwUserError("Admins can only approve instructor or coordinator accounts.");
+    }
+    if (approver.role === "instructor" && target.role !== "adviser") {
+      throwUserError("Instructors can only approve adviser accounts.");
+    }
 
     await ctx.db.patch(args.userId, { status: "approved" });
-    await logAction(ctx, admin, "Approved account", `${target.name} (${target.role})`);
+    await logAction(
+      ctx,
+      approver,
+      "Approved account",
+      `${target.name} (${target.role})`
+    );
+    return null;
   },
 });
 
 export const rejectUser = mutation({
   args: { userId: v.id("users") },
+  returns: v.null(),
   handler: async (ctx, args) => {
-    const admin = await requireAdmin(ctx);
+    const approver = await requireAdminOrApprovedInstructor(ctx);
 
     const target = await ctx.db.get(args.userId);
     if (!target) throwUserError("User not found");
-    if (target.role === "admin") {
-      throwUserError("The admin account can't be rejected.");
+    if (
+      approver.role === "admin" &&
+      target.role !== "instructor" &&
+      target.role !== "coordinator"
+    ) {
+      throwUserError("Admins can only reject instructor or coordinator accounts.");
+    }
+    if (approver.role === "instructor" && target.role !== "adviser") {
+      throwUserError("Instructors can only reject adviser accounts.");
     }
 
     await ctx.db.patch(args.userId, { status: "rejected" });
-    await logAction(ctx, admin, "Rejected account", `${target.name} (${target.role})`);
+    await logAction(
+      ctx,
+      approver,
+      "Rejected account",
+      `${target.name} (${target.role})`
+    );
+    return null;
   },
 });
 
@@ -285,9 +468,11 @@ export const setUserRole = mutation({
     role: v.union(
       v.literal("student"),
       v.literal("instructor"),
-      v.literal("adviser")
+      v.literal("adviser"),
+      v.literal("coordinator")
     ),
   },
+  returns: v.null(),
   handler: async (ctx, args) => {
     const admin = await requireAdmin(ctx);
 
@@ -297,13 +482,17 @@ export const setUserRole = mutation({
       throwUserError("The admin account's role can't be changed.");
     }
 
-    await ctx.db.patch(args.userId, { role: args.role });
+    await ctx.db.patch(args.userId, {
+      role: args.role,
+      ...(args.role === "coordinator" ? { status: "approved" as const } : {}),
+    });
     await logAction(
       ctx,
       admin,
       "Changed user role",
-      `${target.name}: ${target.role} → ${args.role}`
+      `${target.name}: ${target.role} -> ${args.role}`
     );
+    return null;
   },
 });
 

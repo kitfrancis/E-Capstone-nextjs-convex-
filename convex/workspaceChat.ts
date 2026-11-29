@@ -16,6 +16,7 @@ const messageValidator = v.object({
     v.literal("student"),
     v.literal("instructor"),
     v.literal("adviser"),
+    v.literal("coordinator"),
     v.literal("admin")
   ),
   message: v.string(),
@@ -32,7 +33,7 @@ async function getApprovedCaller(ctx: QueryCtx | MutationCtx) {
     .first();
   if (!caller) throwUserError("User not found");
   if (caller.status === "pending" || caller.status === "rejected") {
-    throwUserError("Your account is awaiting admin approval");
+    throwUserError("Your account is awaiting approval");
   }
   return caller;
 }

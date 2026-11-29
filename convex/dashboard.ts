@@ -7,7 +7,7 @@ import type { Doc, Id } from "./_generated/dataModel";
 import { logAction } from "./users";
 import { chapterOf, computeProgress } from "../lib/progress";
 
-type Role = "student" | "instructor" | "adviser" | "admin";
+type Role = "student" | "instructor" | "adviser" | "coordinator" | "admin";
 
 // Legacy phase retained so old IMRaD upload requests can be rejected.
 const IMRAD_PHASE = "IMRaD Final";
@@ -84,7 +84,7 @@ async function requireCaller(ctx: MutationCtx) {
     .first();
   if (!user) throwUserError("User not found");
   if (user.status === "pending" || user.status === "rejected") {
-    throwUserError("Your account is awaiting admin approval");
+    throwUserError("Your account is awaiting approval");
   }
   if (user.mustChangePassword === true) {
     throwUserError("Please change your temporary password first.");
@@ -1057,6 +1057,9 @@ export const updateTeamMembers = mutation({
 
     // Every member must be a real student; drop duplicates
     const unique = Array.from(new Set(args.members));
+    if (unique.length > 5) {
+      throwUserError("Each team can have at most 5 members.");
+    }
     for (const m of unique) {
       const id = ctx.db.normalizeId("users", m);
       const u = id ? await ctx.db.get(id) : null;
@@ -1574,6 +1577,10 @@ export const joinTeam = mutation({
     if (current) {
       if (current._id === team._id) return { teamName: team.teamName };
       throwUserError("You're already in a team.");
+    }
+
+    if ((team.members ?? []).length >= 5) {
+      throwUserError("This team already has 5 members.");
     }
 
     await ctx.db.patch(team._id, {
