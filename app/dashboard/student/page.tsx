@@ -347,7 +347,7 @@ function DashboardContent() {
     mode: "edit" | "view";
     fileUrl?: string;
     draft?: {
-      id: string;
+      id: Id<"deliverableDrafts">;
       baseVersion: number;
       sessionRevision: number;
       docKey: string;

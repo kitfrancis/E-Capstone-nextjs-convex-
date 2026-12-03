@@ -14,6 +14,8 @@ import {
   RotateCw,
   Save,
 } from "lucide-react";
+import { useMutation } from "convex/react";
+import { api } from "@/convex/_generated/api";
 import type { Id } from "@/convex/_generated/dataModel";
 import { getConvexErrorMessage } from "@/lib/convex-errors";
 import {
@@ -69,7 +71,7 @@ type OnlyOfficeEditorProps = {
   onClose: (hasChanges: boolean) => void | Promise<void>;
   // NEW: draft editing
   docKey?: string;                 // unique per editor session (falls back to fileId)
-  draftId?: string;                // tells the callback to save into the draft, not a version
+  draftId?: Id<"deliverableDrafts">; // tells the callback to save into the draft, not a version
   draftSessionRevision?: number;
   baseVersion?: number;            // shows "Draft based on v1" and labels the button "Submit as v2"
   onSubmit?: (hasChanges: boolean) => Promise<void>;
@@ -211,6 +213,7 @@ export default function OnlyOfficeEditor({
   onEditorError,
 }: OnlyOfficeEditorProps) {
   const { theme, mounted: themeMounted } = useAppTheme();
+  const markDraftChanged = useMutation(api.drafts.markDraftChanged);
   const onEditorReadyRef = useRef(onEditorReady);
   const onEditorErrorRef = useRef(onEditorError);
   const onGetDraftFileUrlRef = useRef(onGetDraftFileUrl);
@@ -222,6 +225,7 @@ export default function OnlyOfficeEditor({
   const activeSlotRef = useRef<EditorSlot | null>(null);
   const hasPendingChangesRef = useRef(false);
   const hasChangesRef = useRef(false);
+  const draftChangePromiseRef = useRef<Promise<void> | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [activeEditorSlot, setActiveEditorSlot] = useState<EditorSlot | null>(null);
@@ -291,6 +295,7 @@ export default function OnlyOfficeEditor({
   useEffect(() => {
     hasPendingChangesRef.current = false;
     hasChangesRef.current = false;
+    draftChangePromiseRef.current = null;
   }, [fileId, draftId, fileName, phase]);
 
   useEffect(() => registerEditorWorkspace(), []);
@@ -307,6 +312,27 @@ export default function OnlyOfficeEditor({
     window.addEventListener("beforeunload", warnBeforeLeaving);
     return () => window.removeEventListener("beforeunload", warnBeforeLeaving);
   }, [editorMode, workspaceSidebar]);
+
+  async function ensureDraftChangeRecorded() {
+    if (!draftId || editorMode !== "edit" || !hasChangesRef.current) return;
+    const pendingChange = draftChangePromiseRef.current;
+    if (!pendingChange) {
+      await markDraftChanged({
+        draftId,
+        sessionRevision: draftSessionRevision ?? 0,
+      });
+      return;
+    }
+
+    try {
+      await pendingChange;
+    } catch {
+      await markDraftChanged({
+        draftId,
+        sessionRevision: draftSessionRevision ?? 0,
+      });
+    }
+  }
 
   useEffect(() => {
     if (switchingChapter && activeDocument?.phase === switchingChapter) {
@@ -339,6 +365,7 @@ export default function OnlyOfficeEditor({
     setSwitchingChapter(chapterPhase);
     setSubmitError(null);
     try {
+      await ensureDraftChangeRecorded();
       await onSelectChapter(chapterPhase, hasChangesRef.current);
     } catch (error) {
       const saveConfirmationFailed = isSaveConfirmationError(error);
@@ -359,6 +386,7 @@ export default function OnlyOfficeEditor({
     setComparing(true);
     setComparisonError(null);
     try {
+      await ensureDraftChangeRecorded();
       const nextComparison = await onCompareVersion(
         item._id,
         hasChanges,
@@ -578,7 +606,24 @@ export default function OnlyOfficeEditor({
             onDocumentStateChange: (event: { data?: boolean }) => {
               if (typeof event.data !== "boolean") return;
               hasPendingChangesRef.current = event.data;
-              if (event.data) hasChangesRef.current = true;
+              if (event.data && !hasChangesRef.current) {
+                hasChangesRef.current = true;
+                if (draftId && editorMode === "edit") {
+                  const pendingChange = markDraftChanged({
+                    draftId,
+                    sessionRevision: draftSessionRevision ?? 0,
+                  }).then(() => undefined);
+                  draftChangePromiseRef.current = pendingChange;
+                  void pendingChange.catch((error) => {
+                    setSubmitError(
+                      getConvexErrorMessage(
+                        error,
+                        "Couldn't record that this draft was edited.",
+                      ),
+                    );
+                  });
+                }
+              }
             },
             onError: (event: { data?: { errorDescription?: string } }) => {
               queueMicrotask(() => {
@@ -639,6 +684,7 @@ export default function OnlyOfficeEditor({
     callbackUrl,
     comparison,
     editorMode,
+    markDraftChanged,
     userId,
     userName,
     deliverableId,
@@ -663,6 +709,7 @@ export default function OnlyOfficeEditor({
     setSubmitting(true);
     setSubmitError(null);
     try {
+      await ensureDraftChangeRecorded();
       await onSubmit(hasChangesRef.current);
     } catch (error) {
       const saveConfirmationFailed = isSaveConfirmationError(error);
@@ -680,6 +727,7 @@ export default function OnlyOfficeEditor({
     setOpeningLatestVersion(true);
     setSubmitError(null);
     try {
+      await ensureDraftChangeRecorded();
       await onOpenLatestVersion(hasChangesRef.current);
     } catch (error) {
       setSubmitError(
@@ -695,6 +743,7 @@ export default function OnlyOfficeEditor({
     setClosing(true);
     setSubmitError(null);
     try {
+      await ensureDraftChangeRecorded();
       await onClose(hasChangesRef.current);
     } catch (error) {
       const saveConfirmationFailed = isSaveConfirmationError(error);

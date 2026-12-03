@@ -259,6 +259,7 @@ export default defineSchema({
     baseVersion: v.number(),
     updatedAt: v.number(),
     saveRevision: v.optional(v.number()),
+    hasEdits: v.optional(v.boolean()),
     lastNotifiedSessionRevision: v.optional(v.number()),
     lastNotifiedSaveRevision: v.optional(v.number()),
     sessionRevision: v.optional(v.number()),

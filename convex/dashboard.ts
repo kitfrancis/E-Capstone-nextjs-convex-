@@ -656,6 +656,9 @@ export const saveDeliverable = mutation({
       ) {
         throwUserError("Draft does not match this project and chapter.");
       }
+      if (draft.hasEdits !== true) {
+        throwUserError("No edit made. Make a change before submitting a new version.");
+      }
       storageId = draft.storageId;
     }
 

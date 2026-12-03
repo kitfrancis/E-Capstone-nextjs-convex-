@@ -68,6 +68,7 @@ export const startDraft = mutation({
         storageId: d.storageId,
         baseVersion: d.version,
         updatedAt: Date.now(),
+        hasEdits: false,
       });
       return {
         draftId: existing._id,
@@ -85,6 +86,36 @@ export const startDraft = mutation({
       sessionRevision: 0,
     });
     return { draftId, storageId: d.storageId, baseVersion: d.version, sessionRevision: 0 };
+  },
+});
+
+export const markDraftChanged = mutation({
+  args: {
+    draftId: v.id("deliverableDrafts"),
+    sessionRevision: v.number(),
+  },
+  returns: v.null(),
+  handler: async (ctx, { draftId, sessionRevision }) => {
+    const user = await getDraftUser(ctx);
+    if (!user) throwUserError("Not authorized");
+    const draft = await ctx.db.get(draftId);
+    if (!draft) throwUserError("Draft not found.");
+    if ((draft.sessionRevision ?? 0) !== sessionRevision) {
+      throwUserError("This editing session has expired. Reopen the draft and try again.");
+    }
+
+    const deliverable = await ctx.db.get(draft.deliverableId);
+    if (!deliverable) throwUserError("Manuscript not found.");
+    const project = await ctx.db.get(deliverable.capstoneProjectId);
+    if (!project || !canAccessDraft(user, project)) throwUserError("Not authorized");
+    if (project.stage === "archived") {
+      throwUserError("Archived projects are read-only.");
+    }
+
+    if (draft.hasEdits !== true) {
+      await ctx.db.patch(draftId, { hasEdits: true, updatedAt: Date.now() });
+    }
+    return null;
   },
 });
 
